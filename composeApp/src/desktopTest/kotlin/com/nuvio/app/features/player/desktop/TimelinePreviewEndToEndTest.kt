@@ -60,10 +60,11 @@ class TimelinePreviewEndToEndTest {
             }
             robot.capture(directory.resolve("1-playing.png"))
 
-            var y = 0
+            // The bar is 10 px high; the display can lag the pointer, so never leave it.
+            val y = 627
+            var nudge = 0
             await("a blue frame above the timeline") {
-                y = 720 - 84 - (y + 1) % 16
-                robot.mouseMove(760 + y % 3, y)
+                robot.mouseMove(760 + nudge++ % 3, y)
                 Thread.sleep(400)
                 bluePixels(robot.capture(directory.resolve("2-hover.png"))) > 10_000
             }
