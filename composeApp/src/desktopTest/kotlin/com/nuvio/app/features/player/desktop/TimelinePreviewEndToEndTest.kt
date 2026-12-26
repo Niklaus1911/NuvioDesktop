@@ -1,0 +1,123 @@
+package com.nuvio.app.features.player.desktop
+
+import com.nuvio.app.features.player.PlayerControlsState
+import java.awt.Dimension
+import java.awt.Rectangle
+import java.awt.Robot
+import java.awt.image.BufferedImage
+import java.io.File
+import java.util.concurrent.atomic.AtomicReference
+import javax.imageio.ImageIO
+import javax.swing.JFrame
+import javax.swing.SwingUtilities
+import kotlin.math.abs
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * Drives the real Linux player on an X server: 60 s clip, red, green, blue, yellow for 15 s each.
+ * Runs only when NUVIO_PREVIEW_E2E names a directory for the clip and screenshots.
+ */
+class TimelinePreviewEndToEndTest {
+    @Test
+    fun hoveringTheTimelineShowsThatFrameWhilePlaybackContinues() {
+        val directory = System.getenv("NUVIO_PREVIEW_E2E")?.let(::File) ?: return
+        directory.mkdirs()
+        NativePlayerBridge.initGtkEarly()
+        val clip = directory.resolve("clip.mkv").also(::encodeClip)
+
+        val playbackError = AtomicReference<String?>()
+        lateinit var frame: JFrame
+        lateinit var controller: NativePlayerController
+        SwingUtilities.invokeAndWait {
+            val host = NativePlayerHost().apply { preferredSize = Dimension(1280, 720) }
+            controller = NativePlayerController(host)
+            frame = JFrame("preview").apply {
+                isUndecorated = true
+                add(host)
+                pack()
+                setLocation(0, 0)
+                isVisible = true
+            }
+            controller.attach(
+                sourceUrl = clip.toURI().toString(),
+                sourceHeaders = emptyMap(),
+                playWhenReady = true,
+                initialPositionMs = 0L,
+                decoderPriority = 1,
+                nvidiaRtxSuperResolutionEnabled = false,
+                onError = playbackError::set,
+            )
+            controller.updateControls(PlayerControlsState(title = "Preview", controlsVisible = true))
+        }
+        try {
+            val robot = Robot()
+            await("playback") {
+                assertNull(playbackError.get())
+                controller.snapshot().let { it.isPlaying && it.positionMs > 500L && it.durationMs > 0L }
+            }
+            robot.capture(directory.resolve("1-playing.png"))
+
+            var y = 0
+            await("a blue frame above the timeline") {
+                y = 720 - 84 - (y + 1) % 16
+                robot.mouseMove(760 + y % 3, y)
+                Thread.sleep(400)
+                bluePixels(robot.capture(directory.resolve("2-hover.png"))) > 10_000
+            }
+
+            val startedAt = System.nanoTime()
+            val startPosition = controller.snapshot().positionMs
+            repeat(40) { index ->
+                robot.mouseMove(200 + index * 20, y)
+                Thread.sleep(75)
+            }
+            val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
+            val playedMs = controller.snapshot().positionMs - startPosition
+            println("timeline preview e2e: played ${playedMs}ms in ${elapsedMs}ms while scrubbing the pointer")
+            assertTrue(abs(playedMs - elapsedMs) < 700L, "played $playedMs ms in $elapsedMs ms")
+            robot.capture(directory.resolve("3-after-sweep.png"))
+
+            robot.mouseMove(640, 300)
+            Thread.sleep(800)
+            assertEquals(0, bluePixels(robot.capture(directory.resolve("4-left.png"))) / 1_000)
+        } finally {
+            SwingUtilities.invokeAndWait {
+                controller.dispose()
+            }
+            Thread.sleep(1_500)
+            SwingUtilities.invokeAndWait { frame.dispose() }
+        }
+    }
+
+    private fun await(what: String, condition: () -> Boolean) {
+        val deadline = System.nanoTime() + 40_000_000_000L
+        while (System.nanoTime() < deadline) {
+            if (condition()) return
+            Thread.sleep(100)
+        }
+        error("timed out waiting for $what")
+    }
+
+    private fun Robot.capture(file: File): BufferedImage =
+        createScreenCapture(Rectangle(0, 0, 1280, 720)).also { ImageIO.write(it, "png", file) }
+
+    private fun bluePixels(image: BufferedImage): Int {
+        var count = 0
+        for (y in 0 until image.height) for (x in 0 until image.width) {
+            val rgb = image.getRGB(x, y)
+            if (rgb and 0xff > 150 && (rgb shr 8 and 0xff) < 90 && (rgb shr 16 and 0xff) < 90) count++
+        }
+        return count
+    }
+
+    private fun encodeClip(clip: File) {
+        val command = listOf("ffmpeg", "-v", "error", "-y") +
+            listOf("0xff0000", "0x00ff00", "0x0000ff", "0xffff00")
+                .flatMap { listOf("-f", "lavfi", "-i", "color=c=$it:s=1280x720:r=25:d=15") } +
+            listOf("-filter_complex", "concat=n=4:v=1:a=0", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "50", clip.path)
+        assertEquals(0, ProcessBuilder(command).inheritIO().start().waitFor())
+    }
+}
