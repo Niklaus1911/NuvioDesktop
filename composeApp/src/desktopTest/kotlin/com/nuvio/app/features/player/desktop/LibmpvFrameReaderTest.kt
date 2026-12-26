@@ -203,9 +203,10 @@ class LibmpvFrameReaderTest {
                     assertNotNull(reader.read(1_000L))
                     online.set(false)
                     assertNull(reader.read(17_000L))
-                    online.set(true)
-                    assertNotNull(reader.read(12_000L))
                 }
+                // TimelinePreview opens a new reader after a failure.
+                online.set(true)
+                open(url).use { reader -> assertNotNull(reader.read(12_000L)) }
             }
         }
     }
