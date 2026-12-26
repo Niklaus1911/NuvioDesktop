@@ -158,7 +158,10 @@ private const val SCALE_FILTERS =
 
 internal const val timelinePreviewScale = "lavfi=[$SCALE_FILTERS]"
 
-/** The scaled filter chain with HDR brought down to SDR, or null when [gamma] is not an HDR curve. */
+/**
+ * The scaled filter chain with HDR brought down to SDR, or null when [gamma] is not an HDR curve.
+ * Mobius leaves everything but highlights as bright as an SDR master; hable darkens the whole frame.
+ */
 internal fun timelinePreviewToneMap(gamma: String?): String? {
     val transfer = when (gamma) {
         "pq" -> "smpte2084"
@@ -167,5 +170,5 @@ internal fun timelinePreviewToneMap(gamma: String?): String? {
     }
     return "lavfi=[$SCALE_FILTERS," +
         "zscale=tin=$transfer:pin=bt2020:min=bt2020nc:rin=tv:t=linear:npl=203,format=gbrpf32le," +
-        "zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p]"
+        "zscale=p=bt709,tonemap=tonemap=mobius:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p]"
 }

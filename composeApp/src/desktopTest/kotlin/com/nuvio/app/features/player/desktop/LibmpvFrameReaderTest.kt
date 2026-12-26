@@ -1,6 +1,8 @@
 package com.nuvio.app.features.player.desktop
 
 import com.nuvio.app.features.audiosync.LibmpvSpotReader
+import com.sun.jna.Function
+import com.sun.jna.Platform
 import com.sun.net.httpserver.HttpServer
 import java.awt.Color
 import java.awt.image.BufferedImage
@@ -26,11 +28,16 @@ class LibmpvFrameReaderTest {
     private fun available(): Boolean {
         val ffmpeg = runCatching { ProcessBuilder("ffmpeg", "-version").start().waitFor() == 0 }.getOrDefault(false)
         val ready = ffmpeg && LibmpvSpotReader.mpv != null
+        // libmpv refuses to start under a comma-decimal locale; in the app the player bridge sets this.
+        if (ready) {
+            Function.getFunction(Platform.C_LIBRARY_NAME, "setlocale")
+                .invokePointer(arrayOf<Any>(if (Platform.isLinux()) 1 else 4, "C"))
+        }
         if (System.getenv("NUVIO_REQUIRE_LIBMPV_TESTS") != null) assertTrue(ready, "libmpv and ffmpeg are required")
         return ready
     }
 
-    private fun withClip(vararg encode: String, size: String = "1280x720", test: (File) -> Unit) {
+    private fun withClip(vararg encode: String, size: String = "1280x720", filter: String = "", test: (File) -> Unit) {
         val directory = Files.createTempDirectory("timeline-preview-test").toFile()
         try {
             val clip = directory.resolve("clip.mkv")
@@ -39,7 +46,7 @@ class LibmpvFrameReaderTest {
                 listOf("0xff0000", "0x00ff00", "0x0000ff", "0xffff00").forEach { color ->
                     addAll(listOf("-f", "lavfi", "-i", "color=c=$color:s=$size:r=25:d=5"))
                 }
-                addAll(listOf("-filter_complex", "concat=n=4:v=1:a=0"))
+                addAll(listOf("-filter_complex", "concat=n=4:v=1:a=0$filter"))
                 addAll(encode)
                 add(clip.absolutePath)
             }
@@ -94,16 +101,32 @@ class LibmpvFrameReaderTest {
         }
     }
 
+    private val hdr = arrayOf(
+        "-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-g", "25",
+        "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc",
+        "-x265-params", "log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc",
+    )
+
     @Test
-    fun hdrFramesAreToneMapped() {
+    fun hdrFramesAreDecoded() {
         if (!available()) return
-        withClip(
-            "-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-g", "25",
-            "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc",
-            "-x265-params", "log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc",
-        ) { clip ->
+        withClip(*hdr) { clip ->
             open(clip.absolutePath).use { reader ->
                 repeat(4) { index -> decode(reader.read(index * 5_000L + 2_000L)) }
+            }
+        }
+    }
+
+    @Test
+    fun hdrFramesAreAsBrightAsSdrOnes() {
+        if (!available()) return
+        // Gray at about 100 nits: 130 of 255 when shown untouched, about 180 on an SDR screen.
+        withClip(*hdr, filter = ",lutyuv=y=128:u=128:v=128") { clip ->
+            open(clip.absolutePath).use { reader ->
+                repeat(2) { index ->
+                    val color = Color(decode(reader.read(index * 5_000L + 2_000L)).getRGB(160, 90))
+                    assertTrue(color.red in 165..195 && abs(color.red - color.blue) < 8, "read $index: $color")
+                }
             }
         }
     }
