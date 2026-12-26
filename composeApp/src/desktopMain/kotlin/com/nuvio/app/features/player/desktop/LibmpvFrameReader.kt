@@ -36,6 +36,7 @@ internal class LibmpvFrameReader private constructor(
         if (command("loadfile", url) < 0 || !awaitFrame(LOAD_TIMEOUT_MS)) return false
         // Profile 5 has no HDR10/SDR base layer; decoded without its metadata it is green and purple.
         if (property("current-tracks/video/dolby-vision-profile") == "5") return false
+        if (isLivePlaylist()) return false
         val toneMap = timelinePreviewToneMap(property("video-params/gamma")) ?: return true
         // FFmpeg builds without zimg reject this; the frame is then only a little flat.
         if (command("vf", "set", toneMap) < 0) {
@@ -43,6 +44,17 @@ internal class LibmpvFrameReader private constructor(
             return true
         }
         return seek(positionMs)
+    }
+
+    /**
+     * The start of a live playlist moves on, so positions here would not match the ones of a player
+     * that opened it earlier. It has no length of its own: mpv then reports how far it has read.
+     */
+    private fun isLivePlaylist(): Boolean {
+        if (property("file-format") !in setOf("hls", "dash")) return false
+        val readTo = property("demuxer-cache-time")?.toDoubleOrNull() ?: return false
+        val length = property("duration")?.toDoubleOrNull() ?: return true
+        return length - readTo < 1.0
     }
 
     private fun seek(positionMs: Long): Boolean {

@@ -204,6 +204,29 @@ class LibmpvFrameReaderTest {
     }
 
     @Test
+    fun aLivePlaylistGivesNoFrameBecauseItsStartMovesOn() {
+        if (!available()) return
+        withClip(*sdr) { clip ->
+            val playlist = clip.resolveSibling("clip.m3u8")
+            val process = ProcessBuilder(
+                "ffmpeg", "-v", "error", "-i", clip.absolutePath, "-c", "copy",
+                "-f", "hls", "-hls_time", "5", "-hls_list_size", "0", playlist.absolutePath,
+            ).inheritIO().start()
+            assertEquals(0, process.waitFor())
+            for (firstMs in listOf(12_000L, 19_900L)) {
+                open(playlist.absolutePath).use { reader ->
+                    assertColor(colors[(firstMs / 5_000L).toInt()], decode(reader.read(firstMs)), "complete at $firstMs")
+                    assertColor(Color.GREEN, decode(reader.read(7_000L)), "complete")
+                }
+            }
+            playlist.writeText(playlist.readText().replace("#EXT-X-ENDLIST", ""))
+            for (firstMs in listOf(1_000L, 5_000L, 12_000L)) {
+                open(playlist.absolutePath).use { reader -> assertNull(reader.read(firstMs), "live at $firstMs") }
+            }
+        }
+    }
+
+    @Test
     fun anUnreadableSourceGivesNoFrame() {
         if (!available()) return
         open("/nonexistent/clip.mkv").use { reader -> assertNull(reader.read(1_000L)) }
