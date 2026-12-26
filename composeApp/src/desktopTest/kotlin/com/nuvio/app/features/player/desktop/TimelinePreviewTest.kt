@@ -3,6 +3,7 @@ package com.nuvio.app.features.player.desktop
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -71,6 +72,27 @@ class TimelinePreviewTest {
         awaitDelivered(1)
         assertEquals(0, opened.get())
         assertEquals(listOf(1L to false), delivered.toList())
+        preview.close()
+    }
+
+    @Test
+    fun theReaderIsClosedWhenPlaybackRunsLow() {
+        val mayRead = AtomicBoolean(true)
+        val reader = FakeReader({ byteArrayOf(1) })
+        val preview = TimelinePreview(
+            openReader = { reader },
+            mayRead = mayRead::get,
+            deliver = { position, jpeg -> delivered += position to (jpeg != null) },
+        )
+        preview.request(1L)
+        awaitDelivered(1)
+        mayRead.set(false)
+        preview.request(2L)
+        awaitDelivered(2)
+        assertEquals(0L, reader.closed.count)
+        preview.request(1L)
+        awaitDelivered(3)
+        assertEquals(listOf(1L to true, 2L to false, 1L to true), delivered.toList())
         preview.close()
     }
 

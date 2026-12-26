@@ -124,7 +124,6 @@ internal class LibmpvFrameReader private constructor(
                 add("hwdec" to "no")
                 add("vd-lavc-threads" to "2")
                 add("vd-lavc-skiploopfilter" to "all")
-                add("vd-lavc-skipframe" to "nonkey")
                 add("hr-seek" to "no")
                 add("hls-bitrate" to "min")
                 add("cache" to "no")

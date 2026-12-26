@@ -37,26 +37,20 @@ internal class TimelinePreview(
         override fun removeEldestEntry(eldest: Map.Entry<Long, ByteArray>): Boolean = size > MAX_CACHED_FRAMES
     }
 
+    /** Never blocks: [mayRead], the reader and [deliver] all run on the worker. */
     fun request(positionMs: Long) {
-        val cached = synchronized(lock) {
+        synchronized(lock) {
             if (closed) return
-            val frame = frames[positionMs]
-            if (frame == null && failures < MAX_CONSECUTIVE_FAILURES) {
-                pendingMs = positionMs
-                if (worker == null) {
-                    worker = Thread(::run, "nuvio-timeline-preview").apply {
-                        isDaemon = true
-                        priority = Thread.MIN_PRIORITY
-                        start()
-                    }
+            pendingMs = positionMs
+            if (worker == null) {
+                worker = Thread(::run, "nuvio-timeline-preview").apply {
+                    isDaemon = true
+                    priority = Thread.MIN_PRIORITY
+                    start()
                 }
-                lock.notifyAll()
-                return
             }
-            pendingMs = null
-            frame
+            lock.notifyAll()
         }
-        deliver(positionMs, cached)
     }
 
     /** Returns at once; an open reader is torn down on its own thread. */
@@ -74,7 +68,17 @@ internal class TimelinePreview(
         try {
             while (true) {
                 val positionMs = nextRequest() ?: return
+                val (cached, gaveUp) = synchronized(lock) {
+                    frames[positionMs] to (failures >= MAX_CONSECUTIVE_FAILURES)
+                }
+                if (cached != null || gaveUp) {
+                    deliverIfOpen(positionMs, cached)
+                    continue
+                }
                 if (!runCatching(mayRead).getOrDefault(false)) {
+                    // Playback is short of data: hand its bandwidth and connection back.
+                    runCatching { reader?.close() }
+                    reader = null
                     deliverIfOpen(positionMs, null)
                     continue
                 }
