@@ -84,6 +84,7 @@ class TimelinePreviewEndToEndTest {
             Thread.sleep(800)
             assertEquals(0, bluePixels(robot.capture(directory.resolve("4-left.png"))) / 1_000)
         } finally {
+            runCatching { Robot().capture(directory.resolve("5-end.png")) }
             SwingUtilities.invokeAndWait {
                 controller.dispose()
             }
