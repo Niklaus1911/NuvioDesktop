@@ -1719,7 +1719,7 @@ button:disabled {
 .timeline-preview-time {
   padding: 3px 8px;
   border-radius: 999px;
-  background: rgba(0, 0, 0, .75);
+  background: #101010;
   color: #fff;
   font-size: 13px;
   font-weight: 600;
