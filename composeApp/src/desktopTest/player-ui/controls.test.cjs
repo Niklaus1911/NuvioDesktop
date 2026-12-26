@@ -232,6 +232,21 @@ test("a moving pointer reads fewer timeline frames and is served soon after it r
   assert.ok(Math.abs(resting.at(-1) - 80000) <= 200, String(resting));
 });
 
+test("a frame does not follow a moving pointer away from its own time", async t => {
+  const page = await player(t);
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+  const image = page.locator("#timelinePreviewImage");
+  await hoverSeek(page, 0.1);
+  const [positionMs] = await previewRequests(page);
+  await page.evaluate(preview => window.playerTimelinePreview(preview), { positionMs, image: pixel });
+  await image.waitFor({ state: "visible" });
+  for (let i = 1; i <= 30; i++) {
+    await hoverSeek(page, 0.1 + i * 0.02);
+    await page.clock.runFor(20);
+  }
+  assert.equal(await image.isVisible(), false);
+});
+
 test("the timeline preview stays inside the timeline and needs a duration", async t => {
   const page = await player(t);
   const preview = page.locator("#timelinePreview");

@@ -1083,10 +1083,24 @@ let timelinePreviewValue = 0;
 let timelinePreviewRequestedAt = -Infinity;
 let timelinePreviewRequestTimer = 0;
 let timelinePreviewStaleTimer = 0;
+let timelinePreviewImageMs = 0;
+
+// While the pointer moves, a frame from right next to it is better than none.
+const isNearTimelinePreview = positionMs => Math.abs(positionMs - timelinePreviewMs) <= state.durationMs / 100;
+
+const cancelTimelinePreviewExpiry = () => {
+  window.clearTimeout(timelinePreviewStaleTimer);
+  timelinePreviewStaleTimer = 0;
+};
 
 const clearTimelinePreviewImage = () => {
+  cancelTimelinePreviewExpiry();
   timelinePreviewImage.hidden = true;
   timelinePreviewImage.removeAttribute("src");
+};
+
+const expireTimelinePreviewImage = () => {
+  timelinePreviewStaleTimer ||= window.setTimeout(clearTimelinePreviewImage, timelinePreviewStaleMs);
 };
 
 const placeTimelinePreview = () => {
@@ -1101,7 +1115,6 @@ const hideTimelinePreview = () => {
   if (timelinePreviewMs === null) return;
   timelinePreviewMs = null;
   window.clearTimeout(timelinePreviewRequestTimer);
-  window.clearTimeout(timelinePreviewStaleTimer);
   timelinePreviewRequestTimer = 0;
   timelinePreview.hidden = true;
   clearTimelinePreviewImage();
@@ -1131,8 +1144,8 @@ const showTimelinePreview = value => {
     clearTimelinePreviewImage();
     return;
   }
-  window.clearTimeout(timelinePreviewStaleTimer);
-  timelinePreviewStaleTimer = window.setTimeout(clearTimelinePreviewImage, timelinePreviewStaleMs);
+  if (isNearTimelinePreview(timelinePreviewImageMs)) cancelTimelinePreviewExpiry();
+  expireTimelinePreviewImage();
   window.clearTimeout(timelinePreviewRequestTimer);
   const elapsedMs = window.performance.now() - timelinePreviewRequestedAt;
   const waitMs = Math.max(
@@ -1156,11 +1169,11 @@ const showTimelinePreviewAtPointer = event => {
 window.playerTimelinePreview = ({ positionMs, image }) => {
   if (timelinePreviewMs === null) return;
   const isCurrent = positionMs === timelinePreviewMs;
-  // While the pointer moves, a frame from right next to it is better than none.
-  const isNear = Math.abs(positionMs - timelinePreviewMs) <= state.durationMs / 100;
-  if (!isCurrent && !(image && isNear)) return;
-  if (isCurrent) window.clearTimeout(timelinePreviewStaleTimer);
+  if (!isCurrent && !(image && isNearTimelinePreview(positionMs))) return;
+  cancelTimelinePreviewExpiry();
+  if (!isCurrent) expireTimelinePreviewImage();
   if (image) {
+    timelinePreviewImageMs = positionMs;
     timelinePreviewImage.src = image;
   } else {
     clearTimelinePreviewImage();
