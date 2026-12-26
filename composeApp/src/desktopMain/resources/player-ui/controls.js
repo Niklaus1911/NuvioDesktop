@@ -1,5 +1,8 @@
 const root = document.getElementById("playerRoot");
 const seek = document.getElementById("seek");
+const timelinePreview = document.getElementById("timelinePreview");
+const timelinePreviewImage = document.getElementById("timelinePreviewImage");
+const timelinePreviewTime = document.getElementById("timelinePreviewTime");
 const positionLabel = document.getElementById("position");
 const durationLabel = document.getElementById("duration");
 const timeLabel = document.getElementById("timeLabel");
@@ -1064,10 +1067,106 @@ const normalizedOpeningProgress = () => {
 
 const playbackErrorText = () => String(state.playbackErrorMessage || "").trim();
 
-const rangePositionMs = () => {
+const rangePositionMs = (value = Number(seek.value)) => {
   const durationMs = Math.max(0, Number(state.durationMs) || 0);
-  return durationMs > 0 ? Math.round(durationMs * Number(seek.value) / 1000) : 0;
+  return durationMs > 0 ? Math.round(durationMs * value / 1000) : 0;
 };
+
+const seekThumbWidth = 10;
+const timelinePreviewRequestIntervalMs = 120;
+const timelinePreviewStaleMs = 400;
+let timelinePreviewMs = null;
+let timelinePreviewValue = 0;
+let timelinePreviewRequestedAt = -Infinity;
+let timelinePreviewRequestTimer = 0;
+let timelinePreviewStaleTimer = 0;
+
+const clearTimelinePreviewImage = () => {
+  timelinePreviewImage.hidden = true;
+  timelinePreviewImage.removeAttribute("src");
+};
+
+const placeTimelinePreview = () => {
+  const trackWidth = seek.offsetWidth;
+  const center = seekThumbWidth / 2 + timelinePreviewValue / 1000 * (trackWidth - seekThumbWidth);
+  const left = Math.max(0, Math.min(trackWidth - timelinePreview.offsetWidth, center - timelinePreview.offsetWidth / 2));
+  timelinePreview.style.left = `${Math.round(left)}px`;
+  timelinePreview.style.bottom = `${seek.parentElement.offsetHeight - seek.offsetTop + 8}px`;
+};
+
+const hideTimelinePreview = () => {
+  if (timelinePreviewMs === null) return;
+  timelinePreviewMs = null;
+  window.clearTimeout(timelinePreviewRequestTimer);
+  window.clearTimeout(timelinePreviewStaleTimer);
+  timelinePreviewRequestTimer = 0;
+  timelinePreview.hidden = true;
+  clearTimelinePreviewImage();
+};
+
+const requestTimelinePreview = () => {
+  timelinePreviewRequestTimer = 0;
+  if (timelinePreviewMs === null) return;
+  timelinePreviewRequestedAt = window.performance.now();
+  send("timelinePreview", timelinePreviewMs);
+};
+
+const showTimelinePreview = value => {
+  const canShow = Number(state.durationMs) > 0 && state.controlsVisible && !playbackErrorText();
+  if (!canShow) {
+    hideTimelinePreview();
+    return;
+  }
+  const positionMs = rangePositionMs(value);
+  if (positionMs === timelinePreviewMs) return;
+  timelinePreviewMs = positionMs;
+  timelinePreviewValue = value;
+  setTextContent(timelinePreviewTime, formatTime(positionMs));
+  timelinePreview.hidden = false;
+  placeTimelinePreview();
+  if (state.isInPip) {
+    clearTimelinePreviewImage();
+    return;
+  }
+  window.clearTimeout(timelinePreviewStaleTimer);
+  timelinePreviewStaleTimer = window.setTimeout(clearTimelinePreviewImage, timelinePreviewStaleMs);
+  if (timelinePreviewRequestTimer) return;
+  const waitMs = timelinePreviewRequestedAt + timelinePreviewRequestIntervalMs - window.performance.now();
+  if (waitMs <= 0) {
+    requestTimelinePreview();
+  } else {
+    timelinePreviewRequestTimer = window.setTimeout(requestTimelinePreview, waitMs);
+  }
+};
+
+const showTimelinePreviewAtPointer = event => {
+  if (event.pointerType === "touch" || isScrubbing) return;
+  const rect = seek.getBoundingClientRect();
+  const fraction = (event.clientX - rect.left - seekThumbWidth / 2) / (rect.width - seekThumbWidth);
+  showTimelinePreview(Math.round(Math.max(0, Math.min(1, fraction)) * 1000));
+};
+
+window.playerTimelinePreview = ({ positionMs, image }) => {
+  if (timelinePreviewMs === null) return;
+  const isCurrent = positionMs === timelinePreviewMs;
+  // While the pointer moves, a frame from right next to it is better than none.
+  const isNear = Math.abs(positionMs - timelinePreviewMs) <= state.durationMs / 100;
+  if (!isCurrent && !(image && isNear)) return;
+  if (isCurrent) window.clearTimeout(timelinePreviewStaleTimer);
+  if (image) {
+    timelinePreviewImage.src = image;
+  } else {
+    clearTimelinePreviewImage();
+    placeTimelinePreview();
+  }
+};
+
+timelinePreviewImage.addEventListener("load", () => {
+  if (timelinePreviewMs === null) return;
+  timelinePreviewImage.hidden = false;
+  placeTimelinePreview();
+});
+timelinePreviewImage.addEventListener("error", clearTimelinePreviewImage);
 
 const modalByName = {
   audio: audioModal,
@@ -2909,6 +3008,7 @@ const renderChrome = () => {
   setAttr(submitIntroButton, "aria-label", state.submitIntroLabel || "Submit Intro");
   setAttr(videoSettingsButton, "aria-label", state.videoSettingsLabel || "Video settings");
   setProgress(positionMs, durationMs, bufferedPositionMs);
+  if (showError || showOpening || !state.controlsVisible) hideTimelinePreview();
   if (showError) {
     skipPrompt.classList.remove("visible", "show-progress");
     setAttr(skipPrompt, "aria-hidden", "true");
@@ -3695,11 +3795,19 @@ const resetDismissedNextEpisodeCard = () => {
 nextEpisodeCard.addEventListener("pointerup", checkNextEpisodeCardClickType);
 nextEpisodeCard.addEventListener("pointercancel", checkNextEpisodeCardClickType);
 
+seek.addEventListener("pointerenter", showTimelinePreviewAtPointer);
+seek.addEventListener("pointermove", showTimelinePreviewAtPointer);
+seek.addEventListener("pointercancel", hideTimelinePreview);
+seek.addEventListener("pointerleave", () => {
+  if (!isScrubbing) hideTimelinePreview();
+});
+
 seek.addEventListener("input", () => {
   noteChromeActivity();
   isScrubbing = true;
   scrubPositionMs = rangePositionMs();
   setProgress(scrubPositionMs, state.durationMs, state.bufferedPositionMs);
+  if (timelinePreviewMs !== null) showTimelinePreview(Number(seek.value));
   send("scrubChange", scrubPositionMs);
 });
 
@@ -3707,6 +3815,7 @@ seek.addEventListener("change", () => {
   noteChromeActivity();
   scrubPositionMs = rangePositionMs();
   isScrubbing = false;
+  if (!seek.matches(":hover")) hideTimelinePreview();
   send("scrubFinish", scrubPositionMs);
   state.positionMs = scrubPositionMs;
   render();

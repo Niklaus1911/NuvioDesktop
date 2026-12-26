@@ -1050,6 +1050,16 @@ public:
         });
     }
 
+    void updateTimelinePreview(const std::string &previewJson) {
+        if (previewJson.empty()) return;
+        postUiTask([self = shared_from_this(), previewJson]() {
+            if (!self->webView || !self->controlsWebReady.load()) return;
+            std::wstring script = toWide(
+                "window.playerTimelinePreview&&window.playerTimelinePreview(" + previewJson + ")");
+            self->webView->ExecuteScript(script.c_str(), nullptr);
+        });
+    }
+
     void requestFocus() {
         postUiTask([self = shared_from_this()]() {
             self->focusNativeControls();
@@ -2696,6 +2706,13 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_updateControls(JNI
     auto player = playerFromHandle(handle);
     std::string controlsJsonText = jstringToUtf8(env, controlsJson);
     if (player) player->updateControlsJson(controlsJsonText);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_updateTimelinePreview(JNIEnv *env, jobject, jlong handle, jstring previewJson) {
+    auto player = playerFromHandle(handle);
+    std::string previewJsonText = jstringToUtf8(env, previewJson);
+    if (player) player->updateTimelinePreview(previewJsonText);
 }
 
 extern "C" JNIEXPORT void JNICALL

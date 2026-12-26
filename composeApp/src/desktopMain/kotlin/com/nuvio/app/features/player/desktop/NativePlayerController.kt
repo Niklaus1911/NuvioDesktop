@@ -116,6 +116,8 @@ internal class NativePlayerController(
     private var releaseRequested: Boolean = false
     val isReleasing: Boolean
         get() = releaseRequested
+    private val timelinePreviewLock = Any()
+    private var timelinePreview: TimelinePreview? = null
     private val createsInFlight = mutableSetOf<Thread>()
     private var createWaitInFlight: Thread? = null
     private val releaseCallbacks = mutableListOf<ReleaseCallback>()
@@ -260,6 +262,7 @@ internal class NativePlayerController(
             terminalFailure?.let { message -> SwingUtilities.invokeLater { pending.onError(message) } }
             return
         }
+        closeTimelinePreview()
         log.d {
             "attach requested source=${pending.sourceUrl.toPlaybackLogKey()} headers=${pending.headerLines.size} " +
                 "playWhenReady=${pending.playWhenReady} initialPositionMs=${pending.initialPositionMs} " +
@@ -663,6 +666,7 @@ internal class NativePlayerController(
         }
         when (type) {
             "cursorActivity" -> host.noteCursorActivity()
+            "timelinePreview" -> requestTimelinePreview(value.toLong())
             "scrubChange" -> {
                 val handled = onScrubChange(value.toLong())
                 log.d { "scrubChange positionMs=${value.toLong()} handled=$handled handle=$handle" }
@@ -709,6 +713,53 @@ internal class NativePlayerController(
                 }
             }
         }
+    }
+
+    private fun requestTimelinePreview(positionMs: Long) {
+        val source = pendingSource ?: return
+        if (handle == 0L || releaseRequested) return
+        val preview = synchronized(timelinePreviewLock) {
+            timelinePreview ?: createTimelinePreview(source).also { timelinePreview = it }
+        }
+        preview.request(positionMs)
+    }
+
+    private fun createTimelinePreview(source: PendingSource): TimelinePreview {
+        val url = mpvPlaybackSource(source.sourceUrl, null)
+        val supported = supportsTimelinePreview(url)
+        val isRemote = "://" in url
+        return TimelinePreview(
+            openReader = { isCancelled ->
+                if (supported) {
+                    LibmpvFrameReader.open(
+                        url = url,
+                        headers = source.headerLines.toHeaderMap(),
+                        lavfOptions = source.lavfOptions,
+                        isCancelled = isCancelled,
+                    )
+                } else {
+                    null
+                }
+            },
+            mayRead = { !isRemote || hasBufferToSpare() },
+            deliver = { positionMs, jpeg ->
+                readState(Unit) { current ->
+                    NativePlayerBridge.updateTimelinePreview(current, timelinePreviewJson(positionMs, jpeg))
+                }
+            },
+        )
+    }
+
+    private fun hasBufferToSpare(): Boolean = readState(false) { current ->
+        !NativePlayerBridge.isLoading(current) && hasTimelinePreviewHeadroom(
+            positionMs = NativePlayerBridge.positionMs(current),
+            bufferedPositionMs = NativePlayerBridge.bufferedPositionMs(current),
+            durationMs = NativePlayerBridge.durationMs(current),
+        )
+    }
+
+    private fun closeTimelinePreview() {
+        synchronized(timelinePreviewLock) { timelinePreview.also { timelinePreview = null } }?.close()
     }
 
     @Synchronized
@@ -978,6 +1029,7 @@ internal class NativePlayerController(
             }
         }
         if (!accepted) return
+        closeTimelinePreview()
         host.onPeerReady = null
         disposePlayerHandle()
     }
@@ -990,6 +1042,7 @@ internal class NativePlayerController(
     }
 
     private fun invalidateForRelease() {
+        closeTimelinePreview()
         cancelPendingAttachment()
         host.onCursorActivity = null
         onAction = { false }

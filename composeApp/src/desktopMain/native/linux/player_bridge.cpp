@@ -2468,6 +2468,27 @@ JNIEXPORT void JNICALL NP(updateControls)(JNIEnv *env, jobject, jlong handle, js
     auto *u = new ControlsUpdate{p, jstringToUtf8(env, controlsJson)};
     g_main_context_invoke(nullptr, applyControlsOnGtk, u);
 }
+
+// One hovered-timeline frame for the page. Kept out of pendingControlsJson: that
+// buffer must always hold the full controls state for a web-process reload.
+JNIEXPORT void JNICALL NP(updateTimelinePreview)(JNIEnv *env, jobject, jlong handle, jstring previewJson) {
+    Player *p = asPlayer(handle);
+    if (!p) return;
+    auto *u = new ControlsUpdate{p, jstringToUtf8(env, previewJson)};
+    g_main_context_invoke(nullptr,
+                          +[](gpointer data) -> gboolean {
+                              auto *u = static_cast<ControlsUpdate *>(data);
+                              if (playerAlive(u->player)) {
+                                  evalJs(u->player->webview,
+                                         "window.playerTimelinePreview&&window.playerTimelinePreview(" +
+                                             u->json + ")");
+                              }
+                              delete u;
+                              return G_SOURCE_REMOVE;
+                          },
+                          u);
+}
+
 // Re-grant the overlay X input focus (initial grab happens at webview
 // creation; Kotlin calls this on fullscreen changes and window refocus).
 // focusOverlay ignores it unless X focus is already inside Nuvio.

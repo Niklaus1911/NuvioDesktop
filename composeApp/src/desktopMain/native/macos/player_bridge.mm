@@ -143,6 +143,7 @@ static jstring javaStringFromNSString(JNIEnv *env, NSString *value) {
                         logMethod:(jmethodID)logMethod;
 - (void)shutdown;
 - (void)updateControlsJson:(NSString *)controlsJson;
+- (void)updateTimelinePreviewJson:(NSString *)previewJson;
 - (void)requestFocus;
 - (void)beginWindowDrag;
 - (void)reparentSurfaceToHostView:(NSView *)hostView;
@@ -2126,6 +2127,15 @@ static void setMpvOptionString(mpv_handle *mpv, const char *name, const char *va
     [self flushPendingControlsJsonIfReady];
 }
 
+- (void)updateTimelinePreviewJson:(NSString *)previewJson {
+    if (!_webView || !_controlsWebReady || !previewJson) {
+        return;
+    }
+    NSString *script = [NSString stringWithFormat:
+        @"window.playerTimelinePreview&&window.playerTimelinePreview(%@)", previewJson];
+    [_webView evaluateJavaScript:script completionHandler:nil];
+}
+
 - (void)flushPendingControlsJsonIfReady {
     if (!_webView || !_pendingControlsJson) {
         return;
@@ -3528,6 +3538,21 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_updateControls(
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     runOnMainAsync(^{
         [player updateControlsJson:[NSString stringWithUTF8String:controls.c_str()]];
+    });
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_updateTimelinePreview(
+    JNIEnv *env,
+    jobject /* bridge */,
+    jlong handle,
+    jstring previewJson
+) {
+    if (handle == 0) return;
+    std::string preview = jstringToString(env, previewJson);
+    MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
+    runOnMainAsync(^{
+        [player updateTimelinePreviewJson:[NSString stringWithUTF8String:preview.c_str()]];
     });
 }
 
