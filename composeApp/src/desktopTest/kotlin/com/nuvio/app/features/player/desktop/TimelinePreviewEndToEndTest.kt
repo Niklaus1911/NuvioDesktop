@@ -85,8 +85,10 @@ class TimelinePreviewEndToEndTest {
             }
 
             robot.mouseMove(640, 300)
-            Thread.sleep(800)
-            assertEquals(0, bluePixels(robot.capture(directory.resolve("4-left.png"))) / 1_000)
+            await("the frame to go away") {
+                yellowPixels(robot.capture(directory.resolve("4-left.png"))) < 1_000
+            }
+            assertTrue(controller.snapshot().positionMs < RED_MS, "the video itself has left its red part")
         } finally {
             runCatching { Robot().capture(directory.resolve("5-end.png")) }
             SwingUtilities.invokeAndWait {
@@ -98,7 +100,7 @@ class TimelinePreviewEndToEndTest {
     }
 
     private fun await(what: String, condition: () -> Boolean) {
-        val deadline = System.nanoTime() + 40_000_000_000L
+        val deadline = System.nanoTime() + 60_000_000_000L
         while (System.nanoTime() < deadline) {
             if (condition()) return
             Thread.sleep(100)
@@ -124,11 +126,16 @@ class TimelinePreviewEndToEndTest {
         return count
     }
 
+    /** The video stays red for the whole test, however slow the display is; other colors are preview frames. */
     private fun encodeClip(clip: File) {
         val command = listOf("ffmpeg", "-v", "error", "-y") +
             listOf("0xff0000", "0x00ff00", "0x0000ff", "0xffff00")
-                .flatMap { listOf("-f", "lavfi", "-i", "color=c=$it:s=1280x720:r=25:d=15") } +
-            listOf("-filter_complex", "concat=n=4:v=1:a=0", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "50", clip.path)
+                .flatMap { listOf("-f", "lavfi", "-i", "color=c=$it:s=640x360:r=10:d=${RED_MS / 1_000}") } +
+            listOf("-filter_complex", "concat=n=4:v=1:a=0", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "20", clip.path)
         assertEquals(0, ProcessBuilder(command).inheritIO().start().waitFor())
+    }
+
+    private companion object {
+        const val RED_MS = 200_000L
     }
 }

@@ -151,9 +151,16 @@ class LibmpvFrameReaderTest {
                 exchange.sendResponseHeaders(206, length - start)
                 RandomAccessFile(clip, "r").use { file ->
                     file.seek(start)
-                    val bytes = ByteArray((length - start).toInt())
-                    file.readFully(bytes)
-                    runCatching { exchange.responseBody.write(bytes) }
+                    val bytes = ByteArray(65_536)
+                    runCatching {
+                        while (refuse(exchange) == null) {
+                            val count = file.read(bytes)
+                            if (count < 0) break
+                            exchange.responseBody.write(bytes, 0, count)
+                            // Past the frames being read, too slow for the whole clip to be buffered.
+                            if (file.filePointer - start > 1_000_000L) Thread.sleep(50)
+                        }
+                    }
                 }
             }
         }
@@ -188,7 +195,7 @@ class LibmpvFrameReaderTest {
     @Test
     fun aDroppedConnectionGivesNoFrameInsteadOfThePreviousOne() {
         if (!available()) return
-        // Large enough that the rest of the clip cannot already be buffered.
+        // Large enough that the server is still sending the rest when the connection drops.
         withClip(*sdr, "-preset", "ultrafast", "-crf", "10", size = "320x180", filter = ",noise=alls=40:allf=t") { clip ->
             val online = AtomicBoolean(true)
             serve(clip, { if (online.get()) null else 503 }) { url ->
