@@ -217,6 +217,21 @@ test("timeline preview requests are throttled to the newest position", async t =
   assert.ok(Math.abs(requests.at(-1) - 40000) <= 200, String(requests));
 });
 
+test("a moving pointer reads fewer timeline frames and is served soon after it rests", async t => {
+  const page = await player(t);
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+  for (let i = 0; i < 50; i++) {
+    await hoverSeek(page, 0.1 + i * 0.01);
+    await page.clock.runFor(20);
+  }
+  const moving = await previewRequests(page);
+  assert.ok(moving.length >= 3 && moving.length <= 6, String(moving));
+  await hoverSeek(page, 0.8);
+  await page.clock.runFor(120);
+  const resting = await previewRequests(page);
+  assert.ok(Math.abs(resting.at(-1) - 80000) <= 200, String(resting));
+});
+
 test("the timeline preview stays inside the timeline and needs a duration", async t => {
   const page = await player(t);
   const preview = page.locator("#timelinePreview");

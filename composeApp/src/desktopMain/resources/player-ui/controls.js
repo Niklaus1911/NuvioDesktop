@@ -1074,6 +1074,9 @@ const rangePositionMs = (value = Number(seek.value)) => {
 
 const seekThumbWidth = 10;
 const timelinePreviewRequestIntervalMs = 120;
+// While the pointer keeps moving, frames are passed before they can be seen, so fewer are read.
+const timelinePreviewMovingIntervalMs = 250;
+const timelinePreviewSettleMs = 60;
 const timelinePreviewStaleMs = 400;
 let timelinePreviewMs = null;
 let timelinePreviewValue = 0;
@@ -1130,8 +1133,12 @@ const showTimelinePreview = value => {
   }
   window.clearTimeout(timelinePreviewStaleTimer);
   timelinePreviewStaleTimer = window.setTimeout(clearTimelinePreviewImage, timelinePreviewStaleMs);
-  if (timelinePreviewRequestTimer) return;
-  const waitMs = timelinePreviewRequestedAt + timelinePreviewRequestIntervalMs - window.performance.now();
+  window.clearTimeout(timelinePreviewRequestTimer);
+  const elapsedMs = window.performance.now() - timelinePreviewRequestedAt;
+  const waitMs = Math.max(
+    timelinePreviewRequestIntervalMs - elapsedMs,
+    Math.min(timelinePreviewSettleMs, timelinePreviewMovingIntervalMs - elapsedMs)
+  );
   if (waitMs <= 0) {
     requestTimelinePreview();
   } else {
