@@ -78,7 +78,10 @@ class TimelinePreviewEndToEndTest {
             val playedMs = controller.snapshot().positionMs - startPosition
             println("timeline preview e2e: played ${playedMs}ms in ${elapsedMs}ms while scrubbing the pointer")
             assertTrue(abs(playedMs - elapsedMs) < 700L, "played $playedMs ms in $elapsedMs ms")
-            robot.capture(directory.resolve("3-after-sweep.png"))
+            // The page must have kept up with the pointer, which is now over the yellow part.
+            await("a yellow frame after the sweep") {
+                yellowPixels(robot.capture(directory.resolve("3-after-sweep.png"))) > 10_000
+            }
 
             robot.mouseMove(640, 300)
             Thread.sleep(800)
@@ -105,11 +108,17 @@ class TimelinePreviewEndToEndTest {
     private fun Robot.capture(file: File): BufferedImage =
         createScreenCapture(Rectangle(0, 0, 1280, 720)).also { ImageIO.write(it, "png", file) }
 
-    private fun bluePixels(image: BufferedImage): Int {
+    private fun bluePixels(image: BufferedImage): Int =
+        image.countPixels { red, green, blue -> blue > 150 && green < 90 && red < 90 }
+
+    private fun yellowPixels(image: BufferedImage): Int =
+        image.countPixels { red, green, blue -> red > 150 && green > 150 && blue < 90 }
+
+    private fun BufferedImage.countPixels(matches: (red: Int, green: Int, blue: Int) -> Boolean): Int {
         var count = 0
-        for (y in 0 until image.height) for (x in 0 until image.width) {
-            val rgb = image.getRGB(x, y)
-            if (rgb and 0xff > 150 && (rgb shr 8 and 0xff) < 90 && (rgb shr 16 and 0xff) < 90) count++
+        for (y in 0 until height) for (x in 0 until width) {
+            val rgb = getRGB(x, y)
+            if (matches(rgb shr 16 and 0xff, rgb shr 8 and 0xff, rgb and 0xff)) count++
         }
         return count
     }
