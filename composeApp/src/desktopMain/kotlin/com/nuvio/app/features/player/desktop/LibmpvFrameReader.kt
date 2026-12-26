@@ -25,7 +25,8 @@ internal class LibmpvFrameReader private constructor(
         } else if (!seek(positionMs)) {
             return null
         }
-        return capture()
+        // After a failed seek (such as a dropped connection) mpv "reaches the end" and keeps the last frame.
+        return if (property("eof-reached") == "yes") null else capture()
     }
 
     override fun close() = mpv.mpv_terminate_destroy(handle)

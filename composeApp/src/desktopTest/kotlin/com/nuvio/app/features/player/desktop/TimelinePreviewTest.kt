@@ -117,6 +117,38 @@ class TimelinePreviewTest {
     }
 
     @Test
+    fun aSourceThatWorkedIsTriedAgainAfterAPause() {
+        val online = AtomicBoolean(true)
+        val reads = AtomicInteger()
+        val preview = TimelinePreview(
+            openReader = {
+                FakeReader({
+                    reads.incrementAndGet()
+                    if (online.get()) byteArrayOf(1) else null
+                })
+            },
+            mayRead = { true },
+            deliver = { position, jpeg -> delivered += position to (jpeg != null) },
+            retryAfterMs = 300L,
+        )
+        fun request(position: Long) {
+            preview.request(position)
+            awaitDelivered(position.toInt())
+        }
+        request(1L)
+        online.set(false)
+        request(2L)
+        request(3L)
+        request(4L)
+        assertEquals(3, reads.get(), "no reads during the pause")
+        online.set(true)
+        Thread.sleep(350)
+        request(5L)
+        assertEquals(listOf(true, false, false, false, true), delivered.map { it.second })
+        preview.close()
+    }
+
+    @Test
     fun closesTheReaderWhenIdleAndReopensItOnDemand() {
         val readers = Collections.synchronizedList(mutableListOf<FakeReader>())
         val preview = TimelinePreview(

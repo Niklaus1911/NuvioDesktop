@@ -3,6 +3,7 @@ package com.nuvio.app.features.player.desktop
 import com.nuvio.app.features.audiosync.LibmpvSpotReader
 import com.sun.jna.Function
 import com.sun.jna.Platform
+import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import java.awt.Color
 import java.awt.image.BufferedImage
@@ -11,6 +12,8 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.net.InetSocketAddress
 import java.nio.file.Files
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.imageio.ImageIO
 import kotlin.math.abs
@@ -131,44 +134,71 @@ class LibmpvFrameReaderTest {
         }
     }
 
+    /** Serves [clip] with range requests, or answers with the status that [refuse] gives. */
+    private fun serve(clip: File, refuse: (HttpExchange) -> Int?, test: (url: String) -> Unit) {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/clip.mkv") { exchange ->
+            exchange.use {
+                refuse(exchange)?.let { status ->
+                    exchange.sendResponseHeaders(status, -1)
+                    return@use
+                }
+                val start = exchange.requestHeaders.getFirst("Range")
+                    ?.removePrefix("bytes=")?.substringBefore('-')?.toLongOrNull() ?: 0L
+                val length = clip.length()
+                exchange.responseHeaders["Accept-Ranges"] = "bytes"
+                exchange.responseHeaders["Content-Range"] = "bytes $start-${length - 1}/$length"
+                exchange.sendResponseHeaders(206, length - start)
+                RandomAccessFile(clip, "r").use { file ->
+                    file.seek(start)
+                    val bytes = ByteArray((length - start).toInt())
+                    file.readFully(bytes)
+                    runCatching { exchange.responseBody.write(bytes) }
+                }
+            }
+        }
+        server.executor = Executors.newCachedThreadPool { task -> Thread(task).apply { isDaemon = true } }
+        server.start()
+        try {
+            test("http://127.0.0.1:${server.address.port}/clip.mkv")
+        } finally {
+            server.stop(0)
+        }
+    }
+
     @Test
     fun readsOverHttpWithTheStreamHeaders() {
         if (!available()) return
         withClip(*sdr) { clip ->
             val rejected = AtomicInteger()
-            val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-            server.createContext("/clip.mkv") { exchange ->
-                exchange.use {
-                    if (exchange.requestHeaders.getFirst("X-Token") != "a,b") {
-                        rejected.incrementAndGet()
-                        exchange.sendResponseHeaders(403, -1)
-                        return@use
-                    }
-                    val start = exchange.requestHeaders.getFirst("Range")
-                        ?.removePrefix("bytes=")?.substringBefore('-')?.toLongOrNull() ?: 0L
-                    val length = clip.length()
-                    exchange.responseHeaders["Accept-Ranges"] = "bytes"
-                    exchange.responseHeaders["Content-Range"] = "bytes $start-${length - 1}/$length"
-                    exchange.sendResponseHeaders(206, length - start)
-                    RandomAccessFile(clip, "r").use { file ->
-                        file.seek(start)
-                        val bytes = ByteArray((length - start).toInt())
-                        file.readFully(bytes)
-                        runCatching { exchange.responseBody.write(bytes) }
-                    }
-                }
+            val refuse = { exchange: HttpExchange ->
+                if (exchange.requestHeaders.getFirst("X-Token") == "a,b") null else 403.also { rejected.incrementAndGet() }
             }
-            server.start()
-            try {
-                val url = "http://127.0.0.1:${server.address.port}/clip.mkv"
+            serve(clip, refuse) { url ->
                 open(url, mapOf("X-Token" to "a,b")).use { reader ->
                     assertColor(Color.BLUE, decode(reader.read(12_000L)), "http")
                     assertColor(Color.RED, decode(reader.read(1_000L)), "http")
                 }
                 assertEquals(0, rejected.get())
                 open(url).use { reader -> assertNull(reader.read(1_000L)) }
-            } finally {
-                server.stop(0)
+            }
+        }
+    }
+
+    @Test
+    fun aDroppedConnectionGivesNoFrameInsteadOfThePreviousOne() {
+        if (!available()) return
+        // Large enough that the rest of the clip cannot already be buffered.
+        withClip(*sdr, "-preset", "ultrafast", "-crf", "10", size = "320x180", filter = ",noise=alls=40:allf=t") { clip ->
+            val online = AtomicBoolean(true)
+            serve(clip, { if (online.get()) null else 503 }) { url ->
+                open(url).use { reader ->
+                    assertNotNull(reader.read(1_000L))
+                    online.set(false)
+                    assertNull(reader.read(17_000L))
+                    online.set(true)
+                    assertNotNull(reader.read(12_000L))
+                }
             }
         }
     }

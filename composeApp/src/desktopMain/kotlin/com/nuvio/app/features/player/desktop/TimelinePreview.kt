@@ -18,6 +18,7 @@ internal class TimelinePreview(
     private val mayRead: () -> Boolean,
     private val deliver: (positionMs: Long, jpeg: ByteArray?) -> Unit,
     private val idleMs: Long = 15_000L,
+    private val retryAfterMs: Long = 30_000L,
 ) {
     private companion object {
         const val MAX_CACHED_FRAMES = 80
@@ -29,6 +30,8 @@ internal class TimelinePreview(
     private var pendingMs: Long? = null
     private var worker: Thread? = null
     private var failures = 0
+    private var hasReadFrames = false
+    private var lastFailureNanos = 0L
 
     @Volatile
     private var closed = false
@@ -69,7 +72,7 @@ internal class TimelinePreview(
             while (true) {
                 val positionMs = nextRequest() ?: return
                 val (cached, gaveUp) = synchronized(lock) {
-                    frames[positionMs] to (failures >= MAX_CONSECUTIVE_FAILURES)
+                    frames[positionMs] to hasGivenUp()
                 }
                 if (cached != null || gaveUp) {
                     deliverIfOpen(positionMs, cached)
@@ -94,8 +97,10 @@ internal class TimelinePreview(
                     if (closed) return
                     if (frame == null) {
                         failures++
+                        lastFailureNanos = System.nanoTime()
                     } else {
                         failures = 0
+                        hasReadFrames = true
                         frames[positionMs] = frame
                     }
                 }
@@ -105,6 +110,11 @@ internal class TimelinePreview(
             runCatching { reader?.close() }
         }
     }
+
+    /** For good on a source that never gave a frame; one that did, such as after a network drop, is tried again. */
+    private fun hasGivenUp(): Boolean =
+        failures >= MAX_CONSECUTIVE_FAILURES &&
+            (!hasReadFrames || System.nanoTime() - lastFailureNanos < retryAfterMs * 1_000_000L)
 
     private fun nextRequest(): Long? = synchronized(lock) {
         val deadline = System.nanoTime() + idleMs * 1_000_000L
