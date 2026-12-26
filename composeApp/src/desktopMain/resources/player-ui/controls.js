@@ -3798,6 +3798,7 @@ nextEpisodeCard.addEventListener("pointercancel", checkNextEpisodeCardClickType)
 seek.addEventListener("pointerenter", showTimelinePreviewAtPointer);
 seek.addEventListener("pointermove", showTimelinePreviewAtPointer);
 seek.addEventListener("pointercancel", hideTimelinePreview);
+window.addEventListener("resize", hideTimelinePreview);
 seek.addEventListener("pointerleave", () => {
   if (!isScrubbing) hideTimelinePreview();
 });
