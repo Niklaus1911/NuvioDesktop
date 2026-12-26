@@ -198,10 +198,13 @@ test("the timeline preview keeps only the timestamp without a frame", async t =>
   await hoverSeek(page, 0.9);
   await page.clock.runFor(500);
   assert.equal(await image.isVisible(), false);
+  // WebKit reports whole-pixel mouse positions, so read the position back instead of assuming it.
+  const current = (await previewRequests(page)).at(-1);
+  assert.ok(Math.abs(current - 90000) <= 200, String(current));
   await page.evaluate(src => window.playerTimelinePreview({ positionMs: 50000, image: src }), pixel);
-  await page.evaluate(() => window.playerTimelinePreview({ positionMs: 90000, image: "" }));
+  await page.evaluate(ms => window.playerTimelinePreview({ positionMs: ms, image: "" }), current);
   assert.equal(await image.isVisible(), false);
-  assert.equal(await page.locator("#timelinePreviewTime").textContent(), "01:30");
+  assert.match(await page.locator("#timelinePreviewTime").textContent(), /^01:(29|30)$/);
   assert.equal(await page.locator("#timelinePreview").isVisible(), true);
 });
 
@@ -211,7 +214,7 @@ test("timeline preview requests are throttled to the newest position", async t =
   await page.clock.runFor(200);
   const requests = await previewRequests(page);
   assert.ok(requests.length <= 3, String(requests));
-  assert.equal(requests.at(-1), 40000);
+  assert.ok(Math.abs(requests.at(-1) - 40000) <= 200, String(requests));
 });
 
 test("the timeline preview stays inside the timeline and needs a duration", async t => {
