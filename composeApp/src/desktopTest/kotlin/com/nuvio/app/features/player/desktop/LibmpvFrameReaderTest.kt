@@ -94,6 +94,40 @@ class LibmpvFrameReaderTest {
     }
 
     @Test
+    fun anExactReadReturnsTheFrameItselfAndNotItsKeyframe() {
+        if (!available()) return
+        // One keyframe for the whole clip, so that every other frame has to be decoded from there.
+        withClip("-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "9999", "-sc_threshold", "0") { clip ->
+            open(clip.absolutePath).use { reader ->
+                assertColor(Color.BLUE, decode(reader.readExact(12_000L) { false }), "as the first read")
+                assertColor(Color.RED, decode(reader.read(12_000L)), "keyframe")
+                // The color changes at 5 and 10 s, one frame is 40 ms.
+                for ((positionMs, color) in listOf(4_920L to Color.RED, 5_040L to Color.GREEN, 9_920L to Color.GREEN, 10_040L to Color.BLUE)) {
+                    assertColor(color, decode(reader.readExact(positionMs) { false }), "exact at $positionMs")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun anAbandonedExactReadDoesNotAnswerTheNextOne() {
+        if (!available()) return
+        withClip("-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "125", "-sc_threshold", "0") { clip ->
+            open(clip.absolutePath).use { reader ->
+                assertNotNull(reader.read(0L))
+                // Abandoned at any moment, also just as the frame arrives.
+                repeat(60) { index ->
+                    reader.readExact(19_000L) {
+                        Thread.sleep(index.toLong())
+                        true
+                    }
+                    assertColor(Color.GREEN, decode(reader.read(7_000L)), "after abandoned read $index")
+                }
+            }
+        }
+    }
+
+    @Test
     fun keepsTheAspectRatio() {
         if (!available()) return
         withClip(*sdr, size = "640x960") { clip ->

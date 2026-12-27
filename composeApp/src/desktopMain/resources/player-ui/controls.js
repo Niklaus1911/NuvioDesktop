@@ -1118,6 +1118,7 @@ const hideTimelinePreview = () => {
   timelinePreviewRequestTimer = 0;
   timelinePreview.hidden = true;
   clearTimelinePreviewImage();
+  send("timelinePreview", -1);
 };
 
 const requestTimelinePreview = () => {

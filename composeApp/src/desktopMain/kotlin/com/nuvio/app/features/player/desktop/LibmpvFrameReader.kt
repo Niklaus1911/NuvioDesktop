@@ -5,11 +5,14 @@ import com.nuvio.app.core.storage.DesktopStorage
 import com.nuvio.app.features.audiosync.LibMpv
 import com.nuvio.app.features.audiosync.LibmpvSpotReader
 import com.nuvio.app.features.audiosync.buildLibmpvHeaderConfig
+import com.sun.jna.Function
+import com.sun.jna.NativeLong
+import com.sun.jna.Platform
 import com.sun.jna.Pointer
 import java.io.File
 import java.util.Locale
 
-/** A paused, windowless, silent libmpv instance that decodes single keyframes in software. */
+/** A paused, windowless, silent libmpv instance that decodes single frames. */
 internal class LibmpvFrameReader private constructor(
     private val mpv: LibMpv,
     private val handle: Pointer,
@@ -29,7 +32,19 @@ internal class LibmpvFrameReader private constructor(
         return if (property("eof-reached") == "yes") null else capture()
     }
 
-    override fun close() = mpv.mpv_terminate_destroy(handle)
+    override fun readExact(positionMs: Long, isAbandoned: () -> Boolean): ByteArray? {
+        if (!loaded) loaded = load(positionMs)
+        if (!loaded || !seek(positionMs, "exact", Long.MAX_VALUE, EXACT_WAIT_SECONDS, isAbandoned)) return null
+        return if (property("eof-reached") == "yes") null else capture()
+    }
+
+    override fun close() {
+        mpv.mpv_terminate_destroy(handle)
+        // glibc would keep the memory of the decoded frames, more with every reader.
+        if (Platform.isLinux()) {
+            runCatching { Function.getFunction(Platform.C_LIBRARY_NAME, "malloc_trim").invokeInt(arrayOf<Any>(NativeLong(0L))) }
+        }
+    }
 
     private fun load(positionMs: Long): Boolean {
         if (command("set", "start", seconds(positionMs)) < 0) return false
@@ -57,17 +72,34 @@ internal class LibmpvFrameReader private constructor(
         return length - readTo < 1.0
     }
 
-    private fun seek(positionMs: Long): Boolean {
+    private fun seek(
+        positionMs: Long,
+        precision: String = "keyframes",
+        timeoutMs: Long = SEEK_TIMEOUT_MS,
+        waitSeconds: Double = WAIT_SECONDS,
+        isAbandoned: () -> Boolean = { false },
+    ): Boolean {
         while (mpv.mpv_wait_event(handle, 0.0).getInt(0) != EVENT_NONE) Unit
-        return command("seek", seconds(positionMs), "absolute+keyframes") >= 0 && awaitFrame(SEEK_TIMEOUT_MS)
+        return command("seek", seconds(positionMs), "absolute+$precision") >= 0 &&
+            awaitFrame(timeoutMs, waitSeconds, isSeek = true, isAbandoned)
     }
 
-    /** mpv reports PLAYBACK_RESTART after the first frame at the new position has been shown. */
-    private fun awaitFrame(timeoutMs: Long): Boolean {
-        val deadline = System.nanoTime() + timeoutMs * 1_000_000L
-        while (!isCancelled() && System.nanoTime() < deadline) {
-            when (mpv.mpv_wait_event(handle, WAIT_SECONDS).getInt(0)) {
-                EVENT_PLAYBACK_RESTART -> return true
+    /**
+     * mpv reports PLAYBACK_RESTART after the first frame at the new position has been shown. It may also
+     * report the one of an abandoned seek, which is told apart by coming before the SEEK of the new one.
+     */
+    private fun awaitFrame(
+        timeoutMs: Long,
+        waitSeconds: Double = WAIT_SECONDS,
+        isSeek: Boolean = false,
+        isAbandoned: () -> Boolean = { false },
+    ): Boolean {
+        val startedNanos = System.nanoTime()
+        var hasStarted = !isSeek
+        while (!isCancelled() && !isAbandoned() && (System.nanoTime() - startedNanos) / 1_000_000L < timeoutMs) {
+            when (mpv.mpv_wait_event(handle, waitSeconds).getInt(0)) {
+                EVENT_SEEK -> hasStarted = true
+                EVENT_PLAYBACK_RESTART -> if (hasStarted) return true
                 EVENT_FILE_LOADED -> if (property("seekable") == "no") return false
                 EVENT_END_FILE, EVENT_SHUTDOWN -> return false
             }
@@ -102,10 +134,14 @@ internal class LibmpvFrameReader private constructor(
         private const val SEEK_TIMEOUT_MS = 8_000L
         private const val WAIT_SECONDS = 0.1
 
+        /** Short, so that a pointer that moves on does not wait for a frame it has left. */
+        private const val EXACT_WAIT_SECONDS = 0.02
+
         private const val EVENT_NONE = 0
         private const val EVENT_SHUTDOWN = 1
         private const val EVENT_END_FILE = 7
         private const val EVENT_FILE_LOADED = 8
+        private const val EVENT_SEEK = 20
         private const val EVENT_PLAYBACK_RESTART = 21
 
         private val log = Logger.withTag("TimelinePreview")
@@ -114,6 +150,7 @@ internal class LibmpvFrameReader private constructor(
             url: String,
             headers: Map<String, String>,
             lavfOptions: String,
+            useHardwareDecoding: Boolean = true,
             isCancelled: () -> Boolean,
         ): LibmpvFrameReader? {
             val mpv = LibmpvSpotReader.mpv ?: return null
@@ -134,7 +171,8 @@ internal class LibmpvFrameReader private constructor(
                 add("sid" to "no")
                 add("audio-file-auto" to "no")
                 add("sub-auto" to "no")
-                add("hwdec" to "no")
+                // An exact frame can take decoding seconds of video. mpv falls back to software by itself.
+                add("hwdec" to if (useHardwareDecoding) "auto-copy-safe" else "no")
                 add("vd-lavc-threads" to "2")
                 add("vd-lavc-skiploopfilter" to "all")
                 add("hr-seek" to "no")

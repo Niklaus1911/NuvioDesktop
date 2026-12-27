@@ -82,6 +82,7 @@ internal class NativePlayerController(
 
         /** Cap on waiting for the previous player's teardown so a hung one cannot block playback. */
         const val TEARDOWN_WAIT_MS = 5_000L
+        const val DECODER_PRIORITY_SOFTWARE = 2
 
         @Volatile
         var rememberedVolumeLevel: Float = DesktopPlayerVolumeStorage.loadVolumeLevel() ?: 1f
@@ -715,7 +716,12 @@ internal class NativePlayerController(
         }
     }
 
+    /** [positionMs] is negative once the pointer has left the timeline. */
     private fun requestTimelinePreview(positionMs: Long) {
+        if (positionMs < 0L) {
+            synchronized(timelinePreviewLock) { timelinePreview }?.abandon()
+            return
+        }
         val source = pendingSource ?: return
         if (handle == 0L || releaseRequested) return
         val preview = synchronized(timelinePreviewLock) {
@@ -735,26 +741,32 @@ internal class NativePlayerController(
                         url = url,
                         headers = source.headerLines.toHeaderMap(),
                         lavfOptions = source.lavfOptions,
+                        useHardwareDecoding = source.decoderPriority != DECODER_PRIORITY_SOFTWARE,
                         isCancelled = isCancelled,
                     )
                 } else {
                     null
                 }
             },
-            mayRead = { !isRemote || hasBufferToSpare() },
+            mayRead = { !isRemote || hasBufferToSpare(PREVIEW_HEADROOM_MS) },
+            mayStartExact = { !isRemote || hasBufferToSpare(EXACT_PREVIEW_HEADROOM_MS) },
             deliver = { positionMs, jpeg ->
                 readState(Unit) { current ->
                     NativePlayerBridge.updateTimelinePreview(current, timelinePreviewJson(positionMs, jpeg))
                 }
             },
+            droppedFrames = {
+                readState(0L) { current -> NativePlayerBridge.stringProperty(current, "frame-drop-count").toLongOrNull() ?: 0L }
+            },
         )
     }
 
-    private fun hasBufferToSpare(): Boolean = readState(false) { current ->
+    private fun hasBufferToSpare(headroomMs: Long): Boolean = readState(false) { current ->
         !NativePlayerBridge.isLoading(current) && hasTimelinePreviewHeadroom(
             positionMs = NativePlayerBridge.positionMs(current),
             bufferedPositionMs = NativePlayerBridge.bufferedPositionMs(current),
             durationMs = NativePlayerBridge.durationMs(current),
+            headroomMs = headroomMs,
         )
     }
 

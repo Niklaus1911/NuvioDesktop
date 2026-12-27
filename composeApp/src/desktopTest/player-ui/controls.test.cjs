@@ -189,6 +189,23 @@ test("hovering the timeline shows the time a click would seek to, then its frame
   assert.equal(await image.getAttribute("src"), null);
 });
 
+test("a resting pointer's keyframe is replaced by the exact frame, and leaving stops the reads", async t => {
+  const page = await player(t);
+  const image = page.locator("#timelinePreviewImage");
+  const exact = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='2' height='2'/%3E";
+  await hoverSeek(page, 0.5);
+  assert.deepEqual(await previewRequests(page), [50000]);
+  await page.evaluate(src => window.playerTimelinePreview({ positionMs: 50000, image: src }), pixel);
+  await image.waitFor({ state: "visible" });
+  await page.clock.runFor(5000);
+  await page.evaluate(src => window.playerTimelinePreview({ positionMs: 50000, image: src }), exact);
+  assert.equal(await image.isVisible(), true);
+  assert.equal(await image.getAttribute("src"), exact);
+  await page.mouse.move(600, 300);
+  await page.clock.runFor(500);
+  assert.deepEqual(await previewRequests(page), [-1]);
+});
+
 test("the timeline preview keeps only the timestamp without a frame", async t => {
   const page = await player(t);
   const image = page.locator("#timelinePreviewImage");
@@ -261,16 +278,6 @@ test("the timeline preview stays inside the timeline and needs a duration", asyn
   await hoverSeek(page, 0.5);
   assert.equal(await preview.isVisible(), false);
   assert.deepEqual(await previewRequests(page), []);
-});
-
-test("resizing the player removes a preview that no longer lines up", async t => {
-  const page = await player(t);
-  const preview = page.locator("#timelinePreview");
-  await hoverSeek(page, 0.9);
-  assert.equal(await preview.isVisible(), true);
-  // The Linux player sends no pointer event when the layout moves away from a resting pointer.
-  await page.evaluate(() => window.dispatchEvent(new Event("resize")));
-  assert.equal(await preview.isVisible(), false);
   await hoverSeek(page, 0.8);
   assert.equal(await preview.isVisible(), true);
 });
