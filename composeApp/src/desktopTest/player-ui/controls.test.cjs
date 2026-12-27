@@ -278,6 +278,24 @@ test("the timeline preview stays inside the timeline and needs a duration", asyn
   await hoverSeek(page, 0.5);
   assert.equal(await preview.isVisible(), false);
   assert.deepEqual(await previewRequests(page), []);
+  // A pointer that already rests there when the length becomes known sends no other event.
+  await page.evaluate(() => window.playerUpdate({ duration: 100, position: 30 }));
+  assert.equal(await preview.isVisible(), true);
+  await page.clock.runFor(200);
+  assert.deepEqual(await previewRequests(page), [50000]);
+  await page.mouse.move(600, 300);
+  await page.evaluate(() => window.playerUpdate({ duration: 100, position: 31 }));
+  assert.equal(await preview.isVisible(), false);
+});
+
+test("resizing the player removes a preview that no longer lines up", async t => {
+  const page = await player(t);
+  const preview = page.locator("#timelinePreview");
+  await hoverSeek(page, 0.9);
+  assert.equal(await preview.isVisible(), true);
+  // The Linux player sends no pointer event when the layout moves away from a resting pointer.
+  await page.evaluate(() => window.dispatchEvent(new Event("resize")));
+  assert.equal(await preview.isVisible(), false);
   await hoverSeek(page, 0.8);
   assert.equal(await preview.isVisible(), true);
 });

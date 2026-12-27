@@ -1078,6 +1078,7 @@ const timelinePreviewRequestIntervalMs = 120;
 const timelinePreviewMovingIntervalMs = 250;
 const timelinePreviewSettleMs = 60;
 const timelinePreviewStaleMs = 400;
+let timelinePointerValue = null;
 let timelinePreviewMs = null;
 let timelinePreviewValue = 0;
 let timelinePreviewRequestedAt = -Infinity;
@@ -1164,7 +1165,13 @@ const showTimelinePreviewAtPointer = event => {
   if (event.pointerType === "touch" || isScrubbing) return;
   const rect = seek.getBoundingClientRect();
   const fraction = (event.clientX - rect.left - seekThumbWidth / 2) / (rect.width - seekThumbWidth);
-  showTimelinePreview(Math.round(Math.max(0, Math.min(1, fraction)) * 1000));
+  timelinePointerValue = Math.round(Math.max(0, Math.min(1, fraction)) * 1000);
+  showTimelinePreview(timelinePointerValue);
+};
+
+const leaveTimeline = () => {
+  timelinePointerValue = null;
+  hideTimelinePreview();
 };
 
 window.playerTimelinePreview = ({ positionMs, image }) => {
@@ -3029,7 +3036,12 @@ const renderChrome = () => {
   setAttr(submitIntroButton, "aria-label", state.submitIntroLabel || "Submit Intro");
   setAttr(videoSettingsButton, "aria-label", state.videoSettingsLabel || "Video settings");
   setProgress(positionMs, durationMs, bufferedPositionMs);
-  if (showError || showOpening || !state.controlsVisible) hideTimelinePreview();
+  if (showError || showOpening || !state.controlsVisible) {
+    hideTimelinePreview();
+  } else if (timelinePointerValue !== null && timelinePreviewMs === null) {
+    // The pointer may have come to rest here before the length was known.
+    showTimelinePreview(timelinePointerValue);
+  }
   if (showError) {
     skipPrompt.classList.remove("visible", "show-progress");
     setAttr(skipPrompt, "aria-hidden", "true");
@@ -3818,10 +3830,10 @@ nextEpisodeCard.addEventListener("pointercancel", checkNextEpisodeCardClickType)
 
 seek.addEventListener("pointerenter", showTimelinePreviewAtPointer);
 seek.addEventListener("pointermove", showTimelinePreviewAtPointer);
-seek.addEventListener("pointercancel", hideTimelinePreview);
-window.addEventListener("resize", hideTimelinePreview);
+seek.addEventListener("pointercancel", leaveTimeline);
+window.addEventListener("resize", leaveTimeline);
 seek.addEventListener("pointerleave", () => {
-  if (!isScrubbing) hideTimelinePreview();
+  if (!isScrubbing) leaveTimeline();
 });
 
 seek.addEventListener("input", () => {
@@ -3837,7 +3849,7 @@ seek.addEventListener("change", () => {
   noteChromeActivity();
   scrubPositionMs = rangePositionMs();
   isScrubbing = false;
-  if (!seek.matches(":hover")) hideTimelinePreview();
+  if (!seek.matches(":hover")) leaveTimeline();
   send("scrubFinish", scrubPositionMs);
   state.positionMs = scrubPositionMs;
   render();
