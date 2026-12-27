@@ -17,7 +17,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 @Suppress("FunctionName")
-private interface LibMpv : Library {
+internal interface LibMpv : Library {
     fun mpv_create(): Pointer?
     fun mpv_initialize(ctx: Pointer): Int
     fun mpv_set_option_string(ctx: Pointer, name: String, data: String): Int
@@ -44,12 +44,12 @@ internal object LibmpvSpotReader : AudioSyncSpotReader {
 
     private val log = Logger.withTag("NuvioAudioSync")
 
-    private val mpv: LibMpv? by lazy {
+    internal val mpv: LibMpv? by lazy {
         runCatching { candidates() }.getOrDefault(emptyList()).firstNotNullOfOrNull { path ->
             runCatching {
                 Native.load(path, LibMpv::class.java, mapOf(Library.OPTION_STRING_ENCODING to "UTF-8"))
             }.getOrNull()
-        }.also { if (it == null) log.w { "libmpv is not available for audio sampling" } }
+        }.also { if (it == null) log.w { "libmpv is not available for headless reads" } }
     }
 
     private fun candidates(): List<String> {

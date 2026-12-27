@@ -1691,6 +1691,42 @@ button:disabled {
   box-shadow: none;
 }
 
+.timeline-preview {
+  position: absolute;
+  left: 0;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.timeline-preview[hidden],
+.timeline-preview-image[hidden] {
+  display: none;
+}
+
+.timeline-preview-image {
+  display: block;
+  max-width: 240px;
+  max-height: 135px;
+  border-radius: 8px;
+  border: 1px solid var(--theme-border-default);
+  background: #000;
+}
+
+.timeline-preview-time {
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #101010;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+
 .chapter-title {
   max-width: min(760px, 100%);
   width: fit-content;

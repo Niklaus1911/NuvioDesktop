@@ -1,5 +1,8 @@
 const root = document.getElementById("playerRoot");
 const seek = document.getElementById("seek");
+const timelinePreview = document.getElementById("timelinePreview");
+const timelinePreviewImage = document.getElementById("timelinePreviewImage");
+const timelinePreviewTime = document.getElementById("timelinePreviewTime");
 const positionLabel = document.getElementById("position");
 const durationLabel = document.getElementById("duration");
 const timeLabel = document.getElementById("timeLabel");
@@ -1064,10 +1067,134 @@ const normalizedOpeningProgress = () => {
 
 const playbackErrorText = () => String(state.playbackErrorMessage || "").trim();
 
-const rangePositionMs = () => {
+const rangePositionMs = (value = Number(seek.value)) => {
   const durationMs = Math.max(0, Number(state.durationMs) || 0);
-  return durationMs > 0 ? Math.round(durationMs * Number(seek.value) / 1000) : 0;
+  return durationMs > 0 ? Math.round(durationMs * value / 1000) : 0;
 };
+
+const seekThumbWidth = 10;
+const timelinePreviewRequestIntervalMs = 120;
+// While the pointer keeps moving, frames are passed before they can be seen, so fewer are read.
+const timelinePreviewMovingIntervalMs = 250;
+const timelinePreviewSettleMs = 60;
+const timelinePreviewStaleMs = 400;
+let timelinePointerValue = null;
+let timelinePreviewMs = null;
+let timelinePreviewValue = 0;
+let timelinePreviewRequestedAt = -Infinity;
+let timelinePreviewRequestTimer = 0;
+let timelinePreviewStaleTimer = 0;
+let timelinePreviewImageMs = 0;
+
+// While the pointer moves, a frame from right next to it is better than none.
+const isNearTimelinePreview = positionMs => Math.abs(positionMs - timelinePreviewMs) <= state.durationMs / 100;
+
+const cancelTimelinePreviewExpiry = () => {
+  window.clearTimeout(timelinePreviewStaleTimer);
+  timelinePreviewStaleTimer = 0;
+};
+
+const clearTimelinePreviewImage = () => {
+  cancelTimelinePreviewExpiry();
+  timelinePreviewImage.hidden = true;
+  timelinePreviewImage.removeAttribute("src");
+};
+
+const expireTimelinePreviewImage = () => {
+  timelinePreviewStaleTimer ||= window.setTimeout(clearTimelinePreviewImage, timelinePreviewStaleMs);
+};
+
+const placeTimelinePreview = () => {
+  const trackWidth = seek.offsetWidth;
+  const center = seekThumbWidth / 2 + timelinePreviewValue / 1000 * (trackWidth - seekThumbWidth);
+  const left = Math.max(0, Math.min(trackWidth - timelinePreview.offsetWidth, center - timelinePreview.offsetWidth / 2));
+  timelinePreview.style.left = `${Math.round(left)}px`;
+  timelinePreview.style.bottom = `${seek.parentElement.offsetHeight - seek.offsetTop + 8}px`;
+};
+
+const hideTimelinePreview = () => {
+  if (timelinePreviewMs === null) return;
+  timelinePreviewMs = null;
+  window.clearTimeout(timelinePreviewRequestTimer);
+  timelinePreviewRequestTimer = 0;
+  timelinePreview.hidden = true;
+  clearTimelinePreviewImage();
+  send("timelinePreview", -1);
+};
+
+const requestTimelinePreview = () => {
+  timelinePreviewRequestTimer = 0;
+  if (timelinePreviewMs === null) return;
+  timelinePreviewRequestedAt = window.performance.now();
+  send("timelinePreview", timelinePreviewMs);
+};
+
+const showTimelinePreview = value => {
+  const canShow = Number(state.durationMs) > 0 && state.controlsVisible && !playbackErrorText();
+  if (!canShow) {
+    hideTimelinePreview();
+    return;
+  }
+  const positionMs = rangePositionMs(value);
+  if (positionMs === timelinePreviewMs) return;
+  timelinePreviewMs = positionMs;
+  timelinePreviewValue = value;
+  setTextContent(timelinePreviewTime, formatTime(positionMs));
+  timelinePreview.hidden = false;
+  placeTimelinePreview();
+  if (state.isInPip) {
+    clearTimelinePreviewImage();
+    return;
+  }
+  if (isNearTimelinePreview(timelinePreviewImageMs)) cancelTimelinePreviewExpiry();
+  expireTimelinePreviewImage();
+  window.clearTimeout(timelinePreviewRequestTimer);
+  const elapsedMs = window.performance.now() - timelinePreviewRequestedAt;
+  const waitMs = Math.max(
+    timelinePreviewRequestIntervalMs - elapsedMs,
+    Math.min(timelinePreviewSettleMs, timelinePreviewMovingIntervalMs - elapsedMs)
+  );
+  if (waitMs <= 0) {
+    requestTimelinePreview();
+  } else {
+    timelinePreviewRequestTimer = window.setTimeout(requestTimelinePreview, waitMs);
+  }
+};
+
+const showTimelinePreviewAtPointer = event => {
+  if (event.pointerType === "touch" || isScrubbing) return;
+  const rect = seek.getBoundingClientRect();
+  const fraction = (event.clientX - rect.left - seekThumbWidth / 2) / (rect.width - seekThumbWidth);
+  timelinePointerValue = Math.round(Math.max(0, Math.min(1, fraction)) * 1000);
+  showTimelinePreview(timelinePointerValue);
+};
+
+const leaveTimeline = () => {
+  timelinePointerValue = null;
+  hideTimelinePreview();
+};
+
+window.playerTimelinePreview = ({ positionMs, image }) => {
+  if (timelinePreviewMs === null) return;
+  const isCurrent = positionMs === timelinePreviewMs;
+  if (!isCurrent && !(image && isNearTimelinePreview(positionMs))) return;
+  cancelTimelinePreviewExpiry();
+  if (!isCurrent) expireTimelinePreviewImage();
+  if (image) {
+    timelinePreviewImageMs = positionMs;
+    timelinePreviewImage.src = image;
+  } else {
+    clearTimelinePreviewImage();
+    placeTimelinePreview();
+  }
+};
+
+timelinePreviewImage.addEventListener("load", () => {
+  if (timelinePreviewMs === null) return;
+  timelinePreviewImage.hidden = false;
+  placeTimelinePreview();
+});
+timelinePreviewImage.addEventListener("error", clearTimelinePreviewImage);
 
 const modalByName = {
   audio: audioModal,
@@ -2909,6 +3036,12 @@ const renderChrome = () => {
   setAttr(submitIntroButton, "aria-label", state.submitIntroLabel || "Submit Intro");
   setAttr(videoSettingsButton, "aria-label", state.videoSettingsLabel || "Video settings");
   setProgress(positionMs, durationMs, bufferedPositionMs);
+  if (showError || showOpening || !state.controlsVisible) {
+    hideTimelinePreview();
+  } else if (timelinePointerValue !== null && timelinePreviewMs === null) {
+    // The pointer may have come to rest here before the length was known.
+    showTimelinePreview(timelinePointerValue);
+  }
   if (showError) {
     skipPrompt.classList.remove("visible", "show-progress");
     setAttr(skipPrompt, "aria-hidden", "true");
@@ -3695,11 +3828,20 @@ const resetDismissedNextEpisodeCard = () => {
 nextEpisodeCard.addEventListener("pointerup", checkNextEpisodeCardClickType);
 nextEpisodeCard.addEventListener("pointercancel", checkNextEpisodeCardClickType);
 
+seek.addEventListener("pointerenter", showTimelinePreviewAtPointer);
+seek.addEventListener("pointermove", showTimelinePreviewAtPointer);
+seek.addEventListener("pointercancel", leaveTimeline);
+window.addEventListener("resize", leaveTimeline);
+seek.addEventListener("pointerleave", () => {
+  if (!isScrubbing) leaveTimeline();
+});
+
 seek.addEventListener("input", () => {
   noteChromeActivity();
   isScrubbing = true;
   scrubPositionMs = rangePositionMs();
   setProgress(scrubPositionMs, state.durationMs, state.bufferedPositionMs);
+  if (timelinePreviewMs !== null) showTimelinePreview(Number(seek.value));
   send("scrubChange", scrubPositionMs);
 });
 
@@ -3707,6 +3849,7 @@ seek.addEventListener("change", () => {
   noteChromeActivity();
   scrubPositionMs = rangePositionMs();
   isScrubbing = false;
+  if (!seek.matches(":hover")) leaveTimeline();
   send("scrubFinish", scrubPositionMs);
   state.positionMs = scrubPositionMs;
   render();

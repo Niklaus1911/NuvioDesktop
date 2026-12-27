@@ -1,0 +1,108 @@
+name: Fork preview build
+
+# Fork only: tests the timeline preview and builds an unsigned Linux x64 AppImage without release secrets.
+on:
+  push:
+    branches:
+      - feat/seekbar-thumbnail-preview
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  controls:
+    name: Player controls tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Playwright
+        run: |
+          mkdir -p "$RUNNER_TEMP/pw" && cd "$RUNNER_TEMP/pw"
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund playwright@1.65.2 playwright-core@1.65.2
+          npx playwright install --with-deps chromium webkit
+      - name: Chromium
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node --test composeApp/src/desktopTest/player-ui/controls.test.cjs
+      - name: WebKit
+        if: ${{ !cancelled() }}
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" PLAYER_BROWSER=webkit node --test composeApp/src/desktopTest/player-ui/controls.test.cjs
+
+  desktop:
+    name: Desktop tests and AppImage
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install build dependencies
+        run: bash ./scripts/linux/install-desktop-build-dependencies.sh zsync ffmpeg libgl1-mesa-dri libegl1
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: gradle/actions/setup-gradle@v6
+      # The build requires the file; without keys the account, Trakt, Simkl and TMDB defaults are empty.
+      - name: Use an empty runtime configuration
+        run: touch local.properties
+
+      - name: Test
+        env:
+          NUVIO_REQUIRE_LIBMPV_TESTS: "1"
+        run: |
+          xvfb-run -a -s "-screen 0 1280x800x24" ./gradlew \
+            :composeApp:buildLinuxPlayerBridge :composeApp:desktopTest \
+            --tests '*features.player.desktop*' --tests '*LibmpvSpotReaderTest' \
+            --no-configuration-cache --stacktrace
+
+      - name: Test the real player
+        if: ${{ !cancelled() }}
+        env:
+          NUVIO_PREVIEW_E2E: ${{ github.workspace }}/preview-e2e
+          NUVIO_BRIDGE_DEBUG: "1"
+          # The packaged app starts with these; desktopTest does not.
+          JAVA_TOOL_OPTIONS: --add-opens=java.desktop/java.awt=ALL-UNNAMED --add-opens=java.desktop/sun.awt.X11=ALL-UNNAMED
+        run: |
+          xvfb-run -a -s "-screen 0 1280x800x24" ./gradlew \
+            :composeApp:desktopTest --tests '*TimelinePreviewEndToEndTest' --info \
+            --no-configuration-cache --stacktrace
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: preview-test-results
+          path: |
+            preview-e2e/*.png
+            composeApp/build/reports/tests/desktopTest
+            composeApp/build/test-results/desktopTest
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Build AppImage
+        if: ${{ !cancelled() }}
+        env:
+          APPIMAGE_TOOL_VERSION: 1.9.1
+          APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+        run: |
+          set -euo pipefail
+          tool="${RUNNER_TEMP}/appimagetool-x86_64.AppImage"
+          curl -fsSL -o "$tool" "https://github.com/AppImage/appimagetool/releases/download/${APPIMAGE_TOOL_VERSION}/appimagetool-x86_64.AppImage"
+          echo "${APPIMAGETOOL_SHA256}  ${tool}" | sha256sum -c -
+          chmod +x "$tool"
+          APPIMAGETOOL="$tool" ./gradlew :composeApp:packageReleaseAppImage \
+            -Pcompose.desktop.packaging.checkJdkVendor=false \
+            --no-configuration-cache --stacktrace
+
+      - name: Upload AppImage
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: nuvio-seekbar-preview-linux-x86_64
+          path: composeApp/build/compose/release-appimages/*.AppImage
+          if-no-files-found: error
+          retention-days: 30

@@ -76,6 +76,8 @@ internal object DesktopPlaybackUserAgent {
         fallbackUaHosts.clear()
     }
 
+    fun isLoopbackUrl(url: String): Boolean = hostOf(url)?.let(::isLoopbackHost) == true
+
     private fun hostOf(url: String): String? =
         runCatching { URI(url.trim()).host }
             .getOrNull()

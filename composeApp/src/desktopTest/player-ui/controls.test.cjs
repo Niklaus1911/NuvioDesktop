@@ -156,3 +156,146 @@ test("the wheel leaves scrolling inside player menus alone", async t => {
   await page.dispatchEvent("#audioTrackList", "wheel", { deltaY: 100 });
   assert.deepEqual(await commands(page), []);
 });
+
+const pixel = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+const previewRequests = page => page.evaluate(() => window.events.splice(0)
+  .filter(e => e.type === "timelinePreview").map(e => e.value));
+const hoverSeek = async (page, fraction) => {
+  const box = await page.locator("#seek").boundingBox();
+  await page.mouse.move(box.x + 5 + (box.width - 10) * fraction, box.y + box.height / 2);
+  return box;
+};
+
+test("hovering the timeline shows the time a click would seek to, then its frame", async t => {
+  const page = await player(t);
+  const preview = page.locator("#timelinePreview");
+  const image = page.locator("#timelinePreviewImage");
+  assert.equal(await preview.isVisible(), false);
+  const seek = await hoverSeek(page, 0.5);
+  assert.equal(await page.locator("#timelinePreviewTime").textContent(), "00:50");
+  assert.equal(await image.isVisible(), false);
+  assert.deepEqual(await previewRequests(page), [50000]);
+  await page.evaluate(src => window.playerTimelinePreview({ positionMs: 50000, image: src }), pixel);
+  await image.waitFor({ state: "visible" });
+  const box = await preview.boundingBox();
+  assert.ok(box.y + box.height <= seek.y);
+  assert.ok(Math.abs(box.x + box.width / 2 - (seek.x + seek.width / 2)) <= 2);
+  assert.deepEqual(await commands(page), []);
+  await page.mouse.down();
+  await page.mouse.up();
+  assert.deepEqual(await page.evaluate(() => window.events.filter(e => e.type === "scrubFinish").map(e => e.value)), [50000]);
+  await page.mouse.move(600, 300);
+  assert.equal(await preview.isVisible(), false);
+  assert.equal(await image.getAttribute("src"), null);
+});
+
+test("a resting pointer's keyframe is replaced by the exact frame, and leaving stops the reads", async t => {
+  const page = await player(t);
+  const image = page.locator("#timelinePreviewImage");
+  const exact = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='2' height='2'/%3E";
+  await hoverSeek(page, 0.5);
+  assert.deepEqual(await previewRequests(page), [50000]);
+  await page.evaluate(src => window.playerTimelinePreview({ positionMs: 50000, image: src }), pixel);
+  await image.waitFor({ state: "visible" });
+  await page.clock.runFor(5000);
+  await page.evaluate(src => window.playerTimelinePreview({ positionMs: 50000, image: src }), exact);
+  assert.equal(await image.isVisible(), true);
+  assert.equal(await image.getAttribute("src"), exact);
+  await page.mouse.move(600, 300);
+  await page.clock.runFor(500);
+  assert.deepEqual(await previewRequests(page), [-1]);
+});
+
+test("the timeline preview keeps only the timestamp without a frame", async t => {
+  const page = await player(t);
+  const image = page.locator("#timelinePreviewImage");
+  await hoverSeek(page, 0.5);
+  await page.evaluate(src => window.playerTimelinePreview({ positionMs: 50000, image: src }), pixel);
+  await image.waitFor({ state: "visible" });
+  await hoverSeek(page, 0.9);
+  await page.clock.runFor(500);
+  assert.equal(await image.isVisible(), false);
+  // WebKit reports whole-pixel mouse positions, so read the position back instead of assuming it.
+  const current = (await previewRequests(page)).at(-1);
+  assert.ok(Math.abs(current - 90000) <= 200, String(current));
+  await page.evaluate(src => window.playerTimelinePreview({ positionMs: 50000, image: src }), pixel);
+  await page.evaluate(ms => window.playerTimelinePreview({ positionMs: ms, image: "" }), current);
+  assert.equal(await image.isVisible(), false);
+  assert.match(await page.locator("#timelinePreviewTime").textContent(), /^01:(29|30)$/);
+  assert.equal(await page.locator("#timelinePreview").isVisible(), true);
+});
+
+test("timeline preview requests are throttled to the newest position", async t => {
+  const page = await player(t);
+  for (const fraction of [0.1, 0.2, 0.3, 0.4]) await hoverSeek(page, fraction);
+  await page.clock.runFor(200);
+  const requests = await previewRequests(page);
+  assert.ok(requests.length <= 3, String(requests));
+  assert.ok(Math.abs(requests.at(-1) - 40000) <= 200, String(requests));
+});
+
+test("a moving pointer reads fewer timeline frames and is served soon after it rests", async t => {
+  const page = await player(t);
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+  for (let i = 0; i < 50; i++) {
+    await hoverSeek(page, 0.1 + i * 0.01);
+    await page.clock.runFor(20);
+  }
+  const moving = await previewRequests(page);
+  assert.ok(moving.length >= 3 && moving.length <= 6, String(moving));
+  await hoverSeek(page, 0.8);
+  await page.clock.runFor(120);
+  const resting = await previewRequests(page);
+  assert.ok(Math.abs(resting.at(-1) - 80000) <= 200, String(resting));
+});
+
+test("a frame does not follow a moving pointer away from its own time", async t => {
+  const page = await player(t);
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+  const image = page.locator("#timelinePreviewImage");
+  await hoverSeek(page, 0.1);
+  const [positionMs] = await previewRequests(page);
+  await page.evaluate(preview => window.playerTimelinePreview(preview), { positionMs, image: pixel });
+  await image.waitFor({ state: "visible" });
+  for (let i = 1; i <= 30; i++) {
+    await hoverSeek(page, 0.1 + i * 0.02);
+    await page.clock.runFor(20);
+  }
+  assert.equal(await image.isVisible(), false);
+});
+
+test("the timeline preview stays inside the timeline and needs a duration", async t => {
+  const page = await player(t);
+  const preview = page.locator("#timelinePreview");
+  for (const fraction of [0, 1]) {
+    const seek = await hoverSeek(page, fraction);
+    const box = await preview.boundingBox();
+    assert.ok(box.x >= seek.x - 1 && box.x + box.width <= seek.x + seek.width + 1);
+  }
+  await page.mouse.move(600, 300);
+  await page.evaluate(() => window.playerUpdate({ duration: 0, position: 30 }));
+  await previewRequests(page);
+  await hoverSeek(page, 0.5);
+  assert.equal(await preview.isVisible(), false);
+  assert.deepEqual(await previewRequests(page), []);
+  // A pointer that already rests there when the length becomes known sends no other event.
+  await page.evaluate(() => window.playerUpdate({ duration: 100, position: 30 }));
+  assert.equal(await preview.isVisible(), true);
+  await page.clock.runFor(200);
+  assert.deepEqual(await previewRequests(page), [50000]);
+  await page.mouse.move(600, 300);
+  await page.evaluate(() => window.playerUpdate({ duration: 100, position: 31 }));
+  assert.equal(await preview.isVisible(), false);
+});
+
+test("resizing the player removes a preview that no longer lines up", async t => {
+  const page = await player(t);
+  const preview = page.locator("#timelinePreview");
+  await hoverSeek(page, 0.9);
+  assert.equal(await preview.isVisible(), true);
+  // The Linux player sends no pointer event when the layout moves away from a resting pointer.
+  await page.evaluate(() => window.dispatchEvent(new Event("resize")));
+  assert.equal(await preview.isVisible(), false);
+  await hoverSeek(page, 0.8);
+  assert.equal(await preview.isVisible(), true);
+});
